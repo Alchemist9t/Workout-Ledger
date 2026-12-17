@@ -301,7 +301,13 @@
     background:var(--surface); border:1px solid var(--border); border-radius:12px;
     padding:12px 14px; margin-bottom:8px;
   }
-  .history-head{display:flex; justify-content:space-between; font-size:13px; color:var(--text-muted); margin-bottom:6px;}
+  .history-head{display:flex; justify-content:space-between; align-items:center; font-size:13px; color:var(--text-muted); margin-bottom:6px; gap:8px;}
+  .history-head-right{display:flex; align-items:center; gap:10px; min-width:0;}
+  .history-del-btn{
+    width:28px; height:28px; border-radius:8px; border:1px solid var(--border); background:var(--surface2);
+    color:var(--text-muted); font-size:13px; display:flex; align-items:center; justify-content:center; flex-shrink:0;
+  }
+  .history-del-btn:active{background:var(--surface3); color:var(--red);}
   .history-head b{color:var(--text); font-weight:600;}
   .history-ex{font-size:13px; color:var(--text-muted); margin-top:2px;}
   .history-ex b{color:var(--text); font-weight:500;}
@@ -1046,7 +1052,7 @@
       sessions.slice(0,25).forEach(s=>{
         const effortLabel = {easy:'Felt easy', moderate:'Moderate', hard:'Hard', max:'Max effort'}[s.effort];
         html += `<div class="history-item" data-session-index="${s.session_index}">
-          <div class="history-head"><b>${escapeHtml(s.category)}</b><span>${escapeHtml(s.week)}${s.autosaved?`<span class="effort-badge">In progress</span>`:''}${effortLabel?`<span class="effort-badge">${effortLabel}</span>`:''}</span></div>
+          <div class="history-head"><b>${escapeHtml(s.category)}</b><div class="history-head-right"><span>${escapeHtml(s.week)}${s.autosaved?`<span class="effort-badge">In progress</span>`:''}${effortLabel?`<span class="effort-badge">${effortLabel}</span>`:''}</span><button class="history-del-btn" data-session-index="${s.session_index}" aria-label="Delete this session">✕</button></div></div>
           ${s.exercises.map(e=>{
             const setStr = e.sets.map(st=>{
               if(st.weight!=null && st.reps!=null) return `${st.weight}×${Math.round(st.reps)}`;
@@ -1062,6 +1068,25 @@
     }
     main.innerHTML = html;
     document.getElementById('toTodayTab').addEventListener('click', ()=>{ state.view='today'; render(); });
+    main.querySelectorAll('.history-del-btn').forEach(btn=>{
+      btn.addEventListener('click', ()=>{
+        const idx = parseInt(btn.dataset.sessionIndex, 10);
+        const session = allSessions().find(x=>x.session_index===idx);
+        if(!session) return;
+        showConfirmDialog(`Delete this ${session.category} session (${session.week.replace(/^Logged /,'')})? This can't be undone.`, 'Delete', async ()=>{
+          const prevOverride = state.sessionOverrides[idx];
+          state.sessionOverrides[idx] = {deleted:true};
+          const ok = await persistOverrides();
+          if(!ok){
+            if(prevOverride) state.sessionOverrides[idx] = prevOverride;
+            else delete state.sessionOverrides[idx];
+            showErrorBanner("Couldn't delete (" + (lastStorageError || 'storage error') + ").");
+            return;
+          }
+          renderHistory();
+        });
+      });
+    });
     main.querySelectorAll('.history-edit-btn').forEach(btn=>{
       btn.addEventListener('click', ()=>{
         const idx = parseInt(btn.dataset.sessionIndex, 10);
@@ -1087,6 +1112,10 @@
       <div class="today-quick-actions">
         <button class="quick-action-btn" id="exportBtn">📤 Export data</button>
         <button class="quick-action-btn" id="importBtn">📥 Import data</button>
+      </div>
+      <div class="equip-intro" style="margin-top:18px;">Tidy up History: removes unfinished entries (no reps logged) and duplicate copies of a workout. Workouts you saved are never removed.</div>
+      <div class="today-quick-actions">
+        <button class="quick-action-btn" id="cleanupBtn">🧹 Clean up history</button>
       </div>`;
     main.innerHTML = html;
     main.querySelectorAll('.equip-card').forEach(card=>{
@@ -1100,6 +1129,79 @@
     document.getElementById('equipDoneBtn').addEventListener('click', ()=>{ state.view='today'; render(); });
     document.getElementById('exportBtn').addEventListener('click', openExportSheet);
     document.getElementById('importBtn').addEventListener('click', openImportSheet);
+    document.getElementById('cleanupBtn').addEventListener('click', runHistoryCleanup);
+  }
+
+  // ---------- history clean-up ----------
+  // Finds entries safe to remove. Only ever touches entries the app autosaved ("In progress");
+  // anything saved with the Save button is left alone. Today's live in-progress entry is skipped.
+  function planHistoryCleanup(){
+    const repsOf = e=>e.exercises.reduce((n,ex)=>n+ex.sets.filter(x=>x.reps!=null).length, 0);
+    const groups = {};
+    state.loggedSessions.forEach(base=>{
+      const idx = base.session_index;
+      if(idx === state.autosaveSessionIndex) return;
+      const ov = state.sessionOverrides[idx];
+      if(ov && ov.deleted) return;
+      const cur = ov || base;
+      if(typeof cur.week !== 'string' || cur.week.indexOf('Logged ') !== 0) return;
+      const key = cur.week + '|' + cur.category;
+      (groups[key] = groups[key] || []).push({idx, cur});
+    });
+    const drop = [], unflag = [];
+    Object.keys(groups).forEach(k=>{
+      const items = groups[k];
+      const finals = items.filter(t=>!t.cur.autosaved);
+      const autos = items.filter(t=>t.cur.autosaved);
+      if(finals.length){
+        autos.forEach(t=>drop.push(t.idx));            // a saved copy of this workout exists
+      } else {
+        autos.filter(t=>repsOf(t.cur)===0).forEach(t=>drop.push(t.idx));   // only suggested weights
+        const withReps = autos.filter(t=>repsOf(t.cur)>0);
+        if(withReps.length){
+          const best = withReps.reduce((a,b)=> repsOf(b.cur)>=repsOf(a.cur) ? b : a);
+          withReps.forEach(t=>{ if(t===best) unflag.push(t.idx); else drop.push(t.idx); });
+        }
+      }
+    });
+    return {drop, unflag};
+  }
+
+  async function applyHistoryCleanup(plan){
+    const prevOv = JSON.parse(JSON.stringify(state.sessionOverrides));
+    const prevLogged = JSON.parse(JSON.stringify(state.loggedSessions));
+    plan.drop.forEach(i=>{ state.sessionOverrides[i] = {deleted:true}; });
+    plan.unflag.forEach(i=>{   // a completed workout that was only still labelled "In progress"
+      const bi = state.loggedSessions.findIndex(x=>x.session_index===i);
+      if(bi >= 0){ const b = Object.assign({}, state.loggedSessions[bi]); delete b.autosaved; state.loggedSessions[bi] = b; }
+      const ov = state.sessionOverrides[i];
+      if(ov){ const o = Object.assign({}, ov); delete o.autosaved; state.sessionOverrides[i] = o; }
+    });
+    const ok1 = await persistOverrides();
+    const ok2 = ok1 ? await persistSessions() : false;
+    if(!ok1 || !ok2){
+      state.sessionOverrides = prevOv; state.loggedSessions = prevLogged;
+      await persistOverrides(); await persistSessions();
+      showErrorBanner("Couldn't clean up (" + (lastStorageError || 'storage error') + "). Nothing was changed.");
+      return false;
+    }
+    return true;
+  }
+
+  function runHistoryCleanup(){
+    const plan = planHistoryCleanup();
+    if(!plan.drop.length && !plan.unflag.length){
+      showInfoPopup('Clean up history', 'Nothing to clean up. There are no unfinished or duplicate entries.');
+      return;
+    }
+    const n = plan.drop.length;
+    const msg = n
+      ? `Remove ${n} unfinished or duplicate entr${n===1?'y':'ies'} from History?` + (plan.unflag.length ? ` ${plan.unflag.length} completed workout${plan.unflag.length===1?'':'s'} still labelled "In progress" will be kept and marked as finished.` : '') + ` Workouts you saved are never removed. This can't be undone, so export first if you want a backup.`
+      : `${plan.unflag.length} completed workout${plan.unflag.length===1?'':'s'} still labelled "In progress" will be marked as finished. Nothing is removed.`;
+    showConfirmDialog(msg, 'Clean up', async ()=>{
+      const ok = await applyHistoryCleanup(plan);
+      if(ok) showInfoPopup('History cleaned up', n ? `Removed ${n} entr${n===1?'y':'ies'}.` : 'Done.');
+    });
   }
 
   function allPickableExercises(){
