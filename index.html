@@ -978,7 +978,10 @@
 
   function isBodyweightOnly(name){
     const entry = EXLIB_BY_NAME[name];
-    return !!entry && entry.equipment.length === 1 && entry.equipment[0] === 'bodyweight';
+    // A bench (or step) is just something to lean on, not added weight, so exercises like
+    // Bench Dip and Step-Up still count as bodyweight-only: reps, no kg box.
+    return !!entry && entry.equipment.indexOf('bodyweight') !== -1
+      && entry.equipment.every(e=>e==='bodyweight' || e==='bench');
   }
 
   function renderExerciseCard(ex, i, sug, total){
