@@ -205,6 +205,61 @@
   .sheet-item:active{background:var(--surface2);}
   .sheet-item small{display:block; color:var(--text-faint); font-size:12px; margin-top:2px;}
 
+  /* ---- drag-to-reorder list ---- */
+  .reorder-list{position:relative; overflow-y:auto; padding:4px 16px 16px; flex:1 1 auto; min-height:0;}
+  .reorder-row{
+    height:52px; margin:0 0 8px; display:flex; align-items:center; gap:8px; padding:0 8px 0 4px;
+    background:var(--surface2); border:1px solid var(--border); border-radius:12px;
+    position:relative; transition:transform .15s ease; user-select:none; -webkit-user-select:none;
+  }
+  .reorder-row.dragging{transition:none; z-index:5; border-color:var(--amber); box-shadow:0 8px 20px rgba(0,0,0,0.5);}
+  .reorder-handle{
+    width:40px; height:48px; display:flex; align-items:center; justify-content:center;
+    font-size:20px; color:var(--text-muted); touch-action:none; cursor:grab; flex-shrink:0;
+  }
+  .reorder-num{font-size:12px; color:var(--text-faint); width:16px; text-align:center; flex-shrink:0;}
+  .reorder-name{flex:1; min-width:0; font-size:14.5px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
+  .reorder-hint{padding:0 18px 8px; font-size:12.5px; color:var(--text-muted);}
+  .sheet-footer{padding:6px 16px calc(16px + env(safe-area-inset-bottom)); display:flex; flex-direction:column; gap:8px;}
+
+  /* ---- swap day / templates ---- */
+  .day-grid{display:grid; grid-template-columns:1fr 1fr; gap:10px; padding:4px 16px 20px;}
+  .day-card{
+    padding:16px 14px; border-radius:14px; border:1px solid var(--border); background:var(--surface2);
+    color:var(--text); text-align:left; font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
+  }
+  .day-card:active{background:var(--surface3);}
+  .day-card b{display:block; font-size:16px;}
+  .day-card small{display:block; margin-top:4px; color:var(--text-muted); font-size:12px;}
+  .day-card.current{border-color:var(--amber); background:var(--amber-dim);}
+  .tpl-list{overflow-y:auto; padding:2px 0 18px;}
+  .tpl-row{
+    display:flex; align-items:stretch; margin:0 16px 10px; background:var(--surface2);
+    border:1px solid var(--border); border-radius:14px; overflow:hidden;
+  }
+  .tpl-row.auto{border-color:var(--amber);}
+  .tpl-main{
+    flex:1; min-width:0; text-align:left; padding:13px 14px; background:none; border:none; color:var(--text);
+    font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
+  }
+  .tpl-main:active{background:var(--surface3);}
+  .tpl-main b{display:block; font-size:15px;}
+  .tpl-main small{
+    display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;
+    margin-top:4px; color:var(--text-faint); font-size:12px; line-height:1.35;
+  }
+  .tpl-actions{display:flex; flex-direction:column; border-left:1px solid var(--border); flex-shrink:0;}
+  .tpl-actions button{
+    flex:1; min-width:68px; padding:0 12px; background:none; border:none; color:var(--text-muted);
+    font-size:12.5px; font-weight:600; font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
+  }
+  .tpl-actions button:active{background:var(--surface3);}
+  .tpl-actions button + button{border-top:1px solid var(--border); color:var(--red);}
+  .sheet-back{
+    color:var(--amber); font-size:14px; font-weight:600; background:none; border:none; padding:0;
+    font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
+  }
+
   .save-bar{
     position:fixed; bottom:0; left:0; right:0; z-index:15;
     padding:14px 16px calc(14px + env(safe-area-inset-bottom));
@@ -547,10 +602,12 @@
         });
       }
     }catch(e){ /* no data yet */ }
+    let loadedDraft = null;
     try{
       const draft = await appStorage.get('draft-session', false);
       if(draft && draft.value){
         const d = JSON.parse(draft.value);
+        loadedDraft = d;
         state.todayCategory = d.category;
         const {exercises} = migrateSessionExercises(d.exercises || []);
         state.todayExercises = exercises;
@@ -564,6 +621,30 @@
       const ov = await appStorage.get('session-overrides', false);
       if(ov && ov.value){ state.sessionOverrides = JSON.parse(ov.value); }
     }catch(e){ /* none yet */ }
+    // Re-attach the restored draft to the History entry it was already autosaving into,
+    // so carrying on after a reload updates that entry instead of adding another.
+    if(loadedDraft && state.todayCategory){
+      const live = (idx)=>{
+        const base = state.loggedSessions.find(s=>s.session_index===idx);
+        if(!base) return null;
+        const o = state.sessionOverrides[idx];
+        if(o && o.deleted) return null;
+        return o || base;
+      };
+      let idx = (typeof loadedDraft.autosaveIndex === 'number') ? loadedDraft.autosaveIndex : null;
+      if(idx !== null && !live(idx)) idx = null;
+      if(idx === null && loadedDraft.autosaveIndex === undefined){
+        // Draft saved by an older version (no pointer): adopt today's newest in-progress
+        // entry of the same day type rather than starting yet another.
+        const today = 'Logged ' + new Date().toLocaleDateString();
+        for(let i=state.loggedSessions.length-1;i>=0;i--){
+          const s = state.loggedSessions[i];
+          const cur = live(s.session_index);
+          if(cur && cur.autosaved && cur.category===state.todayCategory && s.week===today){ idx = s.session_index; break; }
+        }
+      }
+      state.autosaveSessionIndex = idx;
+    }
     try{
       const tp = await appStorage.get('day-templates', false);
       if(tp && tp.value){ state.templates = JSON.parse(tp.value); }
@@ -605,12 +686,19 @@
       return false;
     }
   }
-  async function persistDraft(){
+  // The draft remembers WHICH history entry it is autosaving into. Without this,
+  // reloading the page (e.g. Chrome discarding the tab while minimised) restored the
+  // exercises but forgot the entry, so the next autosave created a second one.
+  async function persistDraftOnly(){
     try{
       await appStorage.set('draft-session', JSON.stringify({
-        category: state.todayCategory, exercises: state.todayExercises
+        category: state.todayCategory, exercises: state.todayExercises,
+        autosaveIndex: state.autosaveSessionIndex
       }), false);
     }catch(e){ /* best effort */ }
+  }
+  async function persistDraft(){
+    await persistDraftOnly();
     scheduleAutosave();
   }
   async function clearDraft(){
@@ -618,11 +706,23 @@
   }
 
   let autosaveDebounceTimer = null;
+  let autosaveChain = Promise.resolve();
   function scheduleAutosave(){
     if(autosaveDebounceTimer) clearTimeout(autosaveDebounceTimer);
     autosaveDebounceTimer = setTimeout(autosaveTodayProgress, 2500);
   }
-  async function autosaveTodayProgress(){
+  // Autosaves run one at a time, so two overlapping runs can never both decide
+  // "no entry yet" and each create one.
+  function autosaveTodayProgress(){
+    autosaveChain = autosaveChain.then(doAutosave).catch(()=>{});
+    return autosaveChain;
+  }
+  // Save right now (used when the page is hidden or closed, before the 2.5s timer fires).
+  function flushAutosave(){
+    if(autosaveDebounceTimer){ clearTimeout(autosaveDebounceTimer); autosaveDebounceTimer = null; }
+    return autosaveTodayProgress();
+  }
+  async function doAutosave(){
     if(!state.todayCategory) return;
     const cleanExercises = state.todayExercises.map(ex=>({
       name: ex.name,
@@ -631,6 +731,15 @@
         .map(s=>({weight: s.weight!=null?s.weight:null, reps: s.reps!=null?s.reps:null}))
     })).filter(ex=>ex.sets.length>0);
     if(!cleanExercises.length) return; // nothing worth saving yet
+    // Pre-filled suggested weights alone aren't a workout: wait until at least one set has reps.
+    if(!state.todayExercises.some(ex=>ex.sets.some(s=>s.reps!=null))) return;
+
+    // If the in-progress entry was deleted from History meanwhile, start a fresh one.
+    if(state.autosaveSessionIndex !== null){
+      const gone = !state.loggedSessions.some(s=>s.session_index===state.autosaveSessionIndex)
+        || (state.sessionOverrides[state.autosaveSessionIndex] && state.sessionOverrides[state.autosaveSessionIndex].deleted);
+      if(gone) state.autosaveSessionIndex = null;
+    }
 
     if(state.autosaveSessionIndex === null){
       const nextIndex = SEED_SESSIONS.length + state.loggedSessions.length;
@@ -644,7 +753,10 @@
       };
       state.loggedSessions.push(session);
       const ok = await persistSessions();
-      if(ok) state.autosaveSessionIndex = nextIndex;
+      if(ok){
+        state.autosaveSessionIndex = nextIndex;
+        await persistDraftOnly(); // remember the entry so a reload keeps updating it
+      }
       else state.loggedSessions.pop();
     } else {
       const idx = state.autosaveSessionIndex;
@@ -806,7 +918,6 @@
 
   // ---------- rendering ----------
   const main = document.getElementById('main');
-  let pickerMode = null; // null | 'day' | {type:'swap', idx} | {type:'add'}
 
   function render(){
     ensureToday();
@@ -832,21 +943,10 @@
       <div class="today-meta">${state.todayExercises.length} exercises · based on your last ${escapeHtml(state.todayCategory)} session</div>
       <div class="today-quick-actions">
         <button class="quick-action-btn" id="buildListBtn">☰ Build list</button>
-        <button class="quick-action-btn" id="saveTemplateBtn">💾 Save as template</button>
+        <button class="quick-action-btn" id="reorderBtn">⇅ Reorder</button>
+        <button class="quick-action-btn" id="saveTemplateBtn">💾 Save template</button>
       </div>
     </div>`;
-
-    if(pickerMode === 'day'){
-      html += `<div class="picker" id="dayPicker">` +
-        CATEGORIES.map(c=>`<button data-cat="${escapeHtml(c)}" class="${c===state.todayCategory?'active':''}">${escapeHtml(c)}</button>`).join('') +
-        `</div>`;
-      if(state.templates.length){
-        html += `<div class="cols-caption" style="padding-left:4px; margin-top:10px;">Or load a saved template</div>`;
-        html += `<div class="picker" id="templatePicker">` +
-          state.templates.map(t=>`<button data-tid="${escapeHtml(t.id)}">${escapeHtml(t.name)} <span style="opacity:0.65">(${escapeHtml(t.category)})</span></button>`).join('') +
-          `</div>`;
-      }
-    }
 
     html += `<div class="section-label">EXERCISES</div>`;
 
@@ -909,8 +1009,6 @@
       <div class="ex-head">
         <div class="ex-name">${escapeHtml(ex.name)}</div>
         <div class="ex-actions">
-          <button class="icon-btn" data-act="move-up" data-idx="${i}" ${i===0?'disabled':''}>▲</button>
-          <button class="icon-btn" data-act="move-down" data-idx="${i}" ${i===total-1?'disabled':''}>▼</button>
           <button class="icon-btn" data-act="howto" data-idx="${i}">ⓘ</button>
           <button class="icon-btn" data-act="swap-ex" data-idx="${i}">⇄</button>
           <button class="icon-btn" data-act="del-ex" data-idx="${i}">✕</button>
@@ -1412,65 +1510,11 @@
 
   // ---------- interaction ----------
   function attachTodayHandlers(){
-    document.getElementById('swapBtn').addEventListener('click', ()=>{
-      pickerMode = pickerMode==='day' ? null : 'day';
-      renderToday();
-    });
-    const dp = document.getElementById('dayPicker');
-    if(dp){
-      dp.querySelectorAll('button').forEach(b=>{
-        b.addEventListener('click', ()=>{
-          const cat = b.dataset.cat;
-          state.todayCategory = cat;
-          state.todayExercises = buildTodayFromTemplate(cat);
-          state.activeTemplateId = null;
-          state.autosaveSessionIndex = null;
-          pickerMode = null;
-          persistDraft();
-          renderToday();
-        });
-      });
-    }
-    const tp = document.getElementById('templatePicker');
-    if(tp){
-      tp.querySelectorAll('button').forEach(b=>{
-        b.addEventListener('click', ()=>{
-          const tpl = state.templates.find(t=>t.id===b.dataset.tid);
-          if(!tpl) return;
-          state.todayCategory = tpl.category;
-          state.todayExercises = tpl.exercises.map(name=>seedExerciseFromSuggestion(name));
-          state.activeTemplateId = tpl.id;
-          state.autosaveSessionIndex = null;
-          pickerMode = null;
-          persistDraft();
-          renderToday();
-        });
-      });
-    }
+    document.getElementById('swapBtn').addEventListener('click', ()=>openSwapDaySheet());
     document.getElementById('buildListBtn').addEventListener('click', ()=>openBuildListSheet());
+    document.getElementById('reorderBtn').addEventListener('click', ()=>openReorderSheet());
     document.getElementById('saveTemplateBtn').addEventListener('click', ()=>openSaveTemplateSheet());
     document.getElementById('addExBtn').addEventListener('click', ()=>openExercisePicker({type:'add'}));
-
-    main.querySelectorAll('[data-act="move-up"]').forEach(b=>{
-      b.addEventListener('click', ()=>{
-        const idx = parseInt(b.dataset.idx,10);
-        if(idx<=0) return;
-        const arr = state.todayExercises;
-        [arr[idx-1], arr[idx]] = [arr[idx], arr[idx-1]];
-        persistDraft();
-        renderToday();
-      });
-    });
-    main.querySelectorAll('[data-act="move-down"]').forEach(b=>{
-      b.addEventListener('click', ()=>{
-        const idx = parseInt(b.dataset.idx,10);
-        const arr = state.todayExercises;
-        if(idx>=arr.length-1) return;
-        [arr[idx+1], arr[idx]] = [arr[idx], arr[idx+1]];
-        persistDraft();
-        renderToday();
-      });
-    });
     main.querySelectorAll('[data-act="howto"]').forEach(b=>{
       b.addEventListener('click', ()=>{
         const idx = parseInt(b.dataset.idx,10);
@@ -1623,12 +1667,294 @@
       });
     });
     document.getElementById('buildDoneBtn').addEventListener('click', ()=>{
-      state.todayExercises = Array.from(selected).map(name=>seedExerciseFromSuggestion(name));
-      state.activeTemplateId = null;
-      state.autosaveSessionIndex = null;
-      persistDraft();
+      // Same workout, just a different list: keep what's already been logged for any
+      // exercise that stays, and keep updating the same History entry.
+      applyTodayList(state.todayCategory, Array.from(selected).map(name=>seedExerciseFromSuggestion(name)), null);
       document.body.removeChild(sheet);
       renderToday();
+    });
+  }
+
+  // ---------- day list helpers ----------
+  function hasLogged(ex){ return ex.sets.some(s=>s.reps!=null); }
+
+  // Replace today's list. When it's the same day type, any exercise already logged keeps its
+  // sets and the same History entry keeps being updated. If logged work would be dropped (or the
+  // day type changes) the in-progress entry is left as its own record and a fresh one starts.
+  function applyTodayList(category, seeded, tplId){
+    const same = category === state.todayCategory;
+    const next = seeded.map(ex=>{
+      if(same){
+        const cur = state.todayExercises.find(e=>e.name===ex.name);
+        if(cur && hasLogged(cur)) return cur;
+      }
+      return ex;
+    });
+    const keep = new Set(next.map(e=>e.name));
+    const dropsLogged = same && state.todayExercises.some(e=>!keep.has(e.name) && hasLogged(e));
+    if(!same || dropsLogged) state.autosaveSessionIndex = null;
+    state.todayCategory = category;
+    state.todayExercises = next;
+    state.activeTemplateId = tplId || null;
+    persistDraft();
+  }
+
+  // ---------- drag-to-reorder ----------
+  const REORDER_STEP = 60; // row height (52) + gap (8)
+  function moveItem(arr, from, to){
+    const a = arr.slice();
+    const [x] = a.splice(from,1);
+    a.splice(to,0,x);
+    return a;
+  }
+  // Draws a list of rows in `container`. Hold a row's ⋮⋮ handle and drag it; on drop calls
+  // onDrop(from, to). opts.onRemove(i) adds a ✕ button per row.
+  function buildReorderList(container, labels, onDrop, opts){
+    opts = opts || {};
+    container.innerHTML = labels.map((l,i)=>`<div class="reorder-row" data-i="${i}">
+      <div class="reorder-handle" role="button" aria-label="Drag to reorder">⋮⋮</div>
+      <div class="reorder-num">${i+1}</div>
+      <div class="reorder-name">${escapeHtml(l)}</div>
+      ${opts.onRemove ? `<button class="icon-btn" data-remove="${i}" aria-label="Remove">✕</button>` : ''}
+    </div>`).join('');
+    const rows = Array.from(container.querySelectorAll('.reorder-row'));
+    const n = rows.length;
+    if(opts.onRemove){
+      container.querySelectorAll('[data-remove]').forEach(b=>{
+        b.addEventListener('click', ()=>opts.onRemove(parseInt(b.dataset.remove,10)));
+      });
+    }
+    rows.forEach((row, i)=>{
+      const handle = row.querySelector('.reorder-handle');
+      let drag = null;
+      let raf = null;
+      function layout(){
+        const dy = (drag.y - drag.startY) + (container.scrollTop - drag.startScroll);
+        row.style.transform = `translateY(${dy}px)`;
+        const t = Math.max(0, Math.min(n-1, Math.round(i + dy/REORDER_STEP)));
+        drag.target = t;
+        rows.forEach((r,j)=>{
+          if(j===i) return;
+          let shift = 0;
+          if(i<t && j>i && j<=t) shift = -REORDER_STEP;
+          else if(i>t && j>=t && j<i) shift = REORDER_STEP;
+          r.style.transform = shift ? `translateY(${shift}px)` : '';
+        });
+      }
+      // keep scrolling while the finger rests near the top/bottom edge of the list
+      function edgeScroll(){
+        if(!drag) return;
+        const rect = container.getBoundingClientRect();
+        if(rect.height > 0){
+          if(drag.y < rect.top + 44) container.scrollTop -= 10;
+          else if(drag.y > rect.bottom - 44) container.scrollTop += 10;
+          layout();
+        }
+        raf = (typeof requestAnimationFrame==='function') ? requestAnimationFrame(edgeScroll) : null;
+      }
+      function finish(commit){
+        if(!drag) return;
+        const d = drag; drag = null;
+        if(raf && typeof cancelAnimationFrame==='function') cancelAnimationFrame(raf);
+        try{ handle.releasePointerCapture(d.pid); }catch(e){}
+        row.classList.remove('dragging');
+        rows.forEach(r=>{ r.style.transform = ''; });
+        if(commit && d.target !== i) onDrop(i, d.target);
+      }
+      handle.addEventListener('pointerdown', ev=>{
+        if(drag) return;
+        ev.preventDefault();
+        try{ handle.setPointerCapture(ev.pointerId); }catch(e){}
+        drag = {y: ev.clientY, startY: ev.clientY, startScroll: container.scrollTop, target: i, pid: ev.pointerId};
+        row.classList.add('dragging');
+        layout();
+        if(typeof requestAnimationFrame==='function') raf = requestAnimationFrame(edgeScroll);
+      });
+      handle.addEventListener('pointermove', ev=>{
+        if(!drag || ev.pointerId!==drag.pid) return;
+        ev.preventDefault();
+        drag.y = ev.clientY;
+        layout();
+      });
+      handle.addEventListener('pointerup', ev=>{ if(drag && ev.pointerId===drag.pid) finish(true); });
+      handle.addEventListener('pointercancel', ev=>{ if(drag && ev.pointerId===drag.pid) finish(false); });
+    });
+  }
+
+  function openReorderSheet(){
+    const sheet = document.createElement('div');
+    sheet.className = 'exercise-picker-sheet';
+    sheet.innerHTML = `<div class="sheet-inner" style="max-height:88vh">
+      <div class="sheet-header">
+        <div class="sheet-title">Reorder exercises</div>
+        <button class="sheet-close" id="reorderDone" style="color:var(--amber); font-weight:700;">Done</button>
+      </div>
+      <div class="reorder-hint">Press and hold ⋮⋮ on the left of an exercise, then drag it up or down.</div>
+      <div class="reorder-list" id="reorderList"></div>
+    </div>`;
+    document.body.appendChild(sheet);
+    const list = sheet.querySelector('#reorderList');
+    function draw(){
+      buildReorderList(list, state.todayExercises.map(e=>e.name), (from,to)=>{
+        state.todayExercises = moveItem(state.todayExercises, from, to);
+        persistDraft();
+        draw();
+      });
+    }
+    draw();
+    sheet.querySelector('#reorderDone').addEventListener('click', ()=>{
+      document.body.removeChild(sheet);
+      renderToday();
+    });
+  }
+
+  // ---------- swap day: pick the day, then pick a template for it ----------
+  function templatesFor(category){ return state.templates.filter(t=>t.category===category); }
+
+  function openSwapDaySheet(){
+    const sheet = document.createElement('div');
+    sheet.className = 'exercise-picker-sheet';
+    document.body.appendChild(sheet);
+    const close = ()=>{ if(sheet.parentNode) document.body.removeChild(sheet); };
+
+    function showDays(){
+      sheet.innerHTML = `<div class="sheet-inner">
+        <div class="sheet-header">
+          <div class="sheet-title">Which day is it?</div>
+          <button class="sheet-close" id="swapClose">Cancel</button>
+        </div>
+        <div class="day-grid">
+          ${CATEGORIES.map(c=>{
+            const n = templatesFor(c).length;
+            return `<button class="day-card ${c===state.todayCategory?'current':''}" data-cat="${escapeHtml(c)}">
+              <b>${escapeHtml(c)}</b><small>${n} saved template${n===1?'':'s'}</small></button>`;
+          }).join('')}
+        </div>
+      </div>`;
+      sheet.querySelector('#swapClose').addEventListener('click', close);
+      sheet.querySelectorAll('.day-card').forEach(b=>{
+        b.addEventListener('click', ()=>showTemplates(b.dataset.cat));
+      });
+    }
+
+    function showTemplates(cat){
+      const tpls = templatesFor(cat);
+      const auto = buildTodayFromTemplate(cat);
+      sheet.innerHTML = `<div class="sheet-inner">
+        <div class="sheet-header">
+          <button class="sheet-back" id="swapBack">← Days</button>
+          <div class="sheet-title">${escapeHtml(cat)} day</div>
+          <button class="sheet-close" id="swapClose">Cancel</button>
+        </div>
+        <div class="reorder-hint">Choose how to set up today's list.</div>
+        <div class="tpl-list">
+          <div class="tpl-row auto">
+            <button class="tpl-main" data-auto="1"><b>Same as my last ${escapeHtml(cat)} session</b>
+              <small>${auto.length} exercises: ${escapeHtml(auto.map(e=>e.name).join(', '))}</small></button>
+          </div>
+          ${tpls.map(t=>`<div class="tpl-row" data-tid="${escapeHtml(t.id)}">
+            <button class="tpl-main" data-use="${escapeHtml(t.id)}"><b>${escapeHtml(t.name)}</b>
+              <small>${t.exercises.length} exercises: ${escapeHtml(t.exercises.join(', '))}</small></button>
+            <div class="tpl-actions">
+              <button data-edit="${escapeHtml(t.id)}">Edit</button>
+              <button data-del="${escapeHtml(t.id)}">Delete</button>
+            </div>
+          </div>`).join('')}
+          ${tpls.length ? '' : `<div class="empty-note">No saved ${escapeHtml(cat)} templates yet. Set up a list on the Today screen and tap “Save template” to make one.</div>`}
+        </div>
+      </div>`;
+      sheet.querySelector('#swapBack').addEventListener('click', showDays);
+      sheet.querySelector('#swapClose').addEventListener('click', close);
+      sheet.querySelector('[data-auto]').addEventListener('click', ()=>{
+        applyTodayList(cat, buildTodayFromTemplate(cat), null);
+        close(); renderToday();
+      });
+      sheet.querySelectorAll('[data-use]').forEach(b=>{
+        b.addEventListener('click', ()=>{
+          const tpl = state.templates.find(t=>t.id===b.dataset.use);
+          if(!tpl) return;
+          applyTodayList(tpl.category, tpl.exercises.map(name=>seedExerciseFromSuggestion(name)), tpl.id);
+          close(); renderToday();
+        });
+      });
+      sheet.querySelectorAll('[data-edit]').forEach(b=>{
+        b.addEventListener('click', ()=>{
+          const tpl = state.templates.find(t=>t.id===b.dataset.edit);
+          if(tpl) openTemplateEditSheet(tpl, ()=>showTemplates(cat));
+        });
+      });
+      sheet.querySelectorAll('[data-del]').forEach(b=>{
+        b.addEventListener('click', ()=>{
+          const tpl = state.templates.find(t=>t.id===b.dataset.del);
+          if(!tpl) return;
+          showConfirmDialog(`Delete the template “${tpl.name}”? Your logged workouts are not affected.`, 'Delete', async ()=>{
+            const prev = state.templates.slice();
+            const prevActive = state.activeTemplateId;
+            state.templates = state.templates.filter(t=>t.id!==tpl.id);
+            if(state.activeTemplateId===tpl.id) state.activeTemplateId = null;
+            const ok = await persistTemplates();
+            if(!ok){
+              state.templates = prev; state.activeTemplateId = prevActive;
+              showErrorBanner("Couldn't delete the template (" + (lastStorageError || 'storage error') + ").");
+            }
+            if(sheet.parentNode) showTemplates(cat);
+          });
+        });
+      });
+    }
+    showDays();
+  }
+
+  function openTemplateEditSheet(tpl, onDone){
+    let names = tpl.exercises.slice();
+    const sheet = document.createElement('div');
+    sheet.className = 'exercise-picker-sheet';
+    sheet.innerHTML = `<div class="sheet-inner" style="max-height:92vh">
+      <div class="sheet-header">
+        <div class="sheet-title">Edit template · ${escapeHtml(tpl.category)}</div>
+        <button class="sheet-close" id="tplEditCancel">Cancel</button>
+      </div>
+      <input class="sheet-search" id="tplEditName" placeholder="Template name" value="${escapeHtml(tpl.name)}">
+      <div class="reorder-hint">Drag ⋮⋮ to reorder, ✕ to remove.</div>
+      <div class="reorder-list" id="tplEditList"></div>
+      <div class="sheet-footer">
+        <button class="add-exercise-btn" id="tplEditAdd" style="margin:0;">+ Add exercise</button>
+        <button class="equip-done-btn" id="tplEditSave" style="margin-top:0;">Save changes</button>
+      </div>
+    </div>`;
+    document.body.appendChild(sheet);
+    const list = sheet.querySelector('#tplEditList');
+    function draw(){
+      buildReorderList(list, names, (from,to)=>{ names = moveItem(names, from, to); draw(); }, {
+        onRemove: (i)=>{ names = names.filter((_,j)=>j!==i); draw(); }
+      });
+      if(!names.length) list.innerHTML = `<div class="empty-note">No exercises left. Add at least one.</div>`;
+    }
+    draw();
+    const close = ()=>{ if(sheet.parentNode) document.body.removeChild(sheet); };
+    sheet.querySelector('#tplEditCancel').addEventListener('click', close);
+    sheet.querySelector('#tplEditAdd').addEventListener('click', ()=>{
+      openExercisePicker({type:'pick', onPick:(name)=>{
+        if(!names.includes(name)) names.push(name);
+        draw();
+      }});
+    });
+    sheet.querySelector('#tplEditSave').addEventListener('click', async ()=>{
+      const name = sheet.querySelector('#tplEditName').value.trim();
+      if(!name){ showErrorBanner('Give the template a name.'); return; }
+      if(!names.length){ showErrorBanner('Add at least one exercise.'); return; }
+      const clash = state.templates.find(t=>t.id!==tpl.id && t.category===tpl.category && t.name.toLowerCase()===name.toLowerCase());
+      if(clash){ showErrorBanner(`You already have a ${tpl.category} template called “${clash.name}”.`); return; }
+      const prev = state.templates.slice();
+      state.templates = state.templates.map(t=>t.id===tpl.id ? Object.assign({}, t, {name, exercises: names.slice()}) : t);
+      const ok = await persistTemplates();
+      if(!ok){
+        state.templates = prev;
+        showErrorBanner("Couldn't save the template (" + (lastStorageError || 'storage error') + ").");
+        return;
+      }
+      close();
+      if(onDone) onDone();
     });
   }
 
@@ -1680,7 +2006,7 @@
     sheet.className = 'exercise-picker-sheet';
     sheet.innerHTML = `<div class="sheet-inner">
       <div class="sheet-header">
-        <div class="sheet-title">${mode.type==='add' ? 'Add exercise' : 'Swap exercise'}</div>
+        <div class="sheet-title">${(mode.type==='add'||mode.type==='pick') ? 'Add exercise' : 'Swap exercise'}</div>
         <button class="sheet-close" id="sheetClose">Cancel</button>
       </div>
       <div class="cat-chips" id="catChips">
@@ -1714,6 +2040,7 @@
         item.addEventListener('click', ()=>{
           const name = item.dataset.name;
           const sug = suggestFor(name);
+          if(mode.type==='pick'){ document.body.removeChild(sheet); mode.onPick(name); return; }
           const newEx = {name, sets:[{weight: (sug.mode==='new'||sug.mode==='bodyweight')?null:sug.weight, reps:null, repTarget: sug.lastReps?sug.lastReps[sug.lastReps.length-1]:null}]};
           if(mode.type==='swap') state.todayExercises[mode.idx] = newEx;
           else state.todayExercises.push(newEx);
@@ -1741,6 +2068,7 @@
     });
     document.getElementById('sheetAddCustomBtn').addEventListener('click', ()=>{
       openAddCustomExerciseSheet((name)=>{
+        if(mode.type==='pick'){ document.body.removeChild(sheet); mode.onPick(name); return; }
         const newEx = {name, sets:[{weight:null, reps:null}]};
         if(mode.type==='swap') state.todayExercises[mode.idx] = newEx;
         else state.todayExercises.push(newEx);
@@ -1752,6 +2080,9 @@
   }
 
   async function saveWorkout(){
+    // Let any autosave already running finish first, so it can't create a second entry.
+    if(autosaveDebounceTimer){ clearTimeout(autosaveDebounceTimer); autosaveDebounceTimer = null; }
+    await autosaveChain;
     const cleanExercises = state.todayExercises.map(ex=>({
       name: ex.name,
       sets: ex.sets
@@ -1887,6 +2218,10 @@
     document.getElementById('gearBtn').addEventListener('click', ()=>{ state.view='equipment'; render(); });
     await loadPersisted();
     render();
+    // Save progress the moment the app is minimised or closed (phones can discard the
+    // page right after), instead of waiting for the 2.5s timer.
+    document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='hidden') flushAutosave(); });
+    window.addEventListener('pagehide', ()=>{ flushAutosave(); });
     if(storageBackend === 'memory'){
       showErrorBanner("Your browser is blocking saved data here (this can happen when opening a file directly). Your workout will still work, but won't be remembered after you close this page.");
     }
